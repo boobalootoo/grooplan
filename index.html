@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Group Availability Planner</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, collection, onSnapshot, doc, setDoc, getDoc, addDoc, getDocs, deleteDoc, query, where } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // IMPORTANT: These variables are provided by the canvas environment
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {};
+        const authToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        let db;
+        let auth;
+        let userId = null;
+        let dataCollectionRef;
+        const app = initializeApp(firebaseConfig);
+        db = getFirestore(app);
+        auth = getAuth(app);
+
+        // UI Elements
+        const usernameInput = document.getElementById('usernameInput');
+        const unavailableDateInput = document.getElementById('unavailableDateInput');
+        const addDateBtn = document.getElementById('addDateBtn');
+        const dateList = document.getElementById('dateList');
+        const saveBtn = document.getElementById('saveBtn');
+        const dataDisplay = document.getElementById('dataDisplay');
+        const downloadCsvBtn = document.getElementById('downloadCsvBtn');
+        const shareBtn = document.getElementById('shareBtn');
+        const userIdDisplay = document.getElementById('userIdDisplay');
+        const messageBox = document.getElementById('messageBox');
+
+        let dates = [];
+
+        // --- Firebase Authentication and Data Setup ---
+        async function setupFirebase() {
+            try {
+                if (authToken) {
+                    await signInWithCustomToken(auth, authToken);
+                } else {
+                    await signInAnonymously(auth);
+                }
+            } catch (error) {
+                console.error("Firebase Auth error:", error);
+                await signInAnonymously(auth);
+            }
+
+            onAuthStateChanged(auth, (user) => {
+                if (user) {
+                    userId = user.uid;
+                    userIdDisplay.textContent = `User ID: ${userId}`;
+                    dataCollectionRef = collection(db, `artifacts/${appId}/public/data/availability`);
+                    listenForData();
+                } else {
+                    console.log("No user is signed in.");
+                }
+            });
+        }
+
+        // --- Real-time data listener from Firestore ---
+        function listenForData() {
+            onSnapshot(dataCollectionRef, (snapshot) => {
+                let data = [];
+                snapshot.forEach((doc) => {
+                    const docData = doc.data();
+                    data.push({ id: doc.id, ...docData });
+                });
+                renderData(data);
+            }, (error) => {
+                console.error("Error listening to data: ", error);
+            });
+        }
+
+        // --- UI Rendering ---
+        function renderData(data) {
+            dataDisplay.innerHTML = '';
+            data.forEach(item => {
+                const itemDiv = document.createElement('div');
+                itemDiv.className = 'bg-white p-4 rounded-xl shadow-md space-y-2';
+                const unavailableDates = JSON.parse(item.unavailableDates || '[]').join('<br>');
+                itemDiv.innerHTML = `
+                    <p class="font-semibold text-lg">${item.username || 'Anonymous'}</p>
+                    <p class="text-sm text-gray-500">Dates/Times Unavailable:</p>
+                    <div class="text-gray-700 text-sm break-words">${unavailableDates || 'No unavailable dates listed.'}</div>
+                `;
+                dataDisplay.appendChild(itemDiv);
+            });
+        }
+        
+        // --- UI Interactions ---
+        addDateBtn.addEventListener('click', () => {
+            const dateValue = unavailableDateInput.value.trim();
+            if (dateValue) {
+                dates.push(dateValue);
+                const listItem = document.createElement('li');
+                listItem.className = 'flex items-center justify-between bg-gray-100 p-2 rounded-lg';
+                listItem.innerHTML = `
+                    <span>${dateValue}</span>
+                    <button class="remove-date-btn text-red-500 hover:text-red-700 transition-colors duration-200">
+                        <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" viewBox="0 0 20 20" fill="currentColor">
+                            <path fill-rule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clip-rule="evenodd" />
+                        </svg>
+                    </button>
+                `;
+                listItem.querySelector('.remove-date-btn').addEventListener('click', () => {
+                    const index = dates.indexOf(dateValue);
+                    if (index > -1) {
+                        dates.splice(index, 1);
+                        listItem.remove();
+                    }
+                });
+                dateList.appendChild(listItem);
+                unavailableDateInput.value = '';
+            }
+        });
+
+        saveBtn.addEventListener('click', async () => {
+            if (!userId) {
+                showMessage("Please wait, signing in...", 'bg-red-500');
+                return;
+            }
+            const username = usernameInput.value.trim() || 'Anonymous';
+            const userDocRef = doc(db, `artifacts/${appId}/public/data/availability`, userId);
+            try {
+                await setDoc(userDocRef, {
+                    username: username,
+                    unavailableDates: JSON.stringify(dates),
+                    timestamp: new Date()
+                });
+                showMessage("Data saved successfully!", 'bg-green-500');
+            } catch (e) {
+                console.error("Error adding document: ", e);
+                showMessage("Failed to save data. Check console for details.", 'bg-red-500');
+            }
+        });
+
+        downloadCsvBtn.addEventListener('click', async () => {
+            const querySnapshot = await getDocs(dataCollectionRef);
+            let csv = "Username,Unavailable Dates\n";
+            querySnapshot.forEach((doc) => {
+                const data = doc.data();
+                const username = data.username || 'Anonymous';
+                const dates = JSON.parse(data.unavailableDates || '[]').join(';');
+                csv += `${username},"${dates}"\n`;
+            });
+            const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+            const link = document.createElement("a");
+            if (link.download !== undefined) {
+                const url = URL.createObjectURL(blob);
+                link.setAttribute("href", url);
+                link.setAttribute("download", "group-availability.csv");
+                link.style.visibility = 'hidden';
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+            }
+            showMessage("CSV file downloaded!", 'bg-green-500');
+        });
+
+        shareBtn.addEventListener('click', () => {
+            const url = window.location.href;
+            const tempInput = document.createElement('textarea');
+            tempInput.value = url;
+            document.body.appendChild(tempInput);
+            tempInput.select();
+            try {
+                document.execCommand('copy');
+                showMessage('Link copied to clipboard!', 'bg-green-500');
+            } catch (err) {
+                console.error('Failed to copy text: ', err);
+                showMessage('Failed to copy link.', 'bg-red-500');
+            } finally {
+                document.body.removeChild(tempInput);
+            }
+        });
+
+        function showMessage(text, bgColor) {
+            messageBox.textContent = text;
+            messageBox.className = `fixed bottom-4 left-1/2 -translate-x-1/2 p-3 rounded-xl shadow-lg text-white ${bgColor} transition-opacity duration-300`;
+            messageBox.style.opacity = '1';
+            setTimeout(() => {
+                messageBox.style.opacity = '0';
+            }, 3000);
+        }
+
+        // --- Initial setup call ---
+        setupFirebase();
+    </script>
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f3f4f6;
+        }
+        .container {
+            max-width: 800px;
+        }
+        .rounded-xl {
+            border-radius: 1rem;
+        }
+    </style>
+</head>
+<body class="p-4 sm:p-8">
+    <div class="container mx-auto space-y-8">
+        <header class="text-center">
+            <h1 class="text-4xl font-extrabold text-gray-900 leading-tight">Group Availability Planner</h1>
+            <p class="mt-2 text-gray-500">Enter your name and the times you're busy, then share the link with your friends!</p>
+        </header>
+
+        <main class="space-y-6">
+            <!-- User Input Card -->
+            <div class="bg-white p-6 rounded-xl shadow-md border border-gray-200">
+                <h2 class="text-2xl font-bold text-gray-800 mb-4">My Availability</h2>
+                <div class="space-y-4">
+                    <div>
+                        <label for="usernameInput" class="block text-sm font-medium text-gray-700 mb-1">Your Name</label>
+                        <input type="text" id="usernameInput" placeholder="Enter your name" class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 transition duration-200">
+                    </div>
+                    <div>
+                        <label for="unavailableDateInput" class="block text-sm font-medium text-gray-700 mb-1">Unavailable Dates/Times</label>
+                        <div class="flex space-x-2">
+                            <input type="text" id="unavailableDateInput" placeholder="e.g., May 10th or Monday 2pm-5pm" class="flex-grow px-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 transition duration-200">
+                            <button id="addDateBtn" class="bg-blue-600 text-white px-4 py-2 rounded-lg font-semibold hover:bg-blue-700 transition duration-200">Add</button>
+                        </div>
+                        <ul id="dateList" class="mt-2 space-y-2"></ul>
+                    </div>
+                    <button id="saveBtn" class="w-full bg-green-600 text-white py-3 rounded-lg font-bold text-lg hover:bg-green-700 transition duration-200 shadow-lg">Save My Availability</button>
+                </div>
+            </div>
+
+            <!-- Shared Data Card -->
+            <div class="bg-white p-6 rounded-xl shadow-md border border-gray-200">
+                <h2 class="text-2xl font-bold text-gray-800 mb-4">Everyone's Availability</h2>
+                <div id="dataDisplay" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                    <p class="text-gray-500">Loading data...</p>
+                </div>
+            </div>
+            
+            <!-- Actions Card -->
+            <div class="flex flex-col sm:flex-row space-y-4 sm:space-y-0 sm:space-x-4">
+                <button id="downloadCsvBtn" class="flex-1 w-full bg-purple-600 text-white py-3 rounded-lg font-bold hover:bg-purple-700 transition duration-200 shadow-lg">Download as CSV</button>
+                <button id="shareBtn" class="flex-1 w-full bg-yellow-500 text-white py-3 rounded-lg font-bold hover:bg-yellow-600 transition duration-200 shadow-lg">Share Link</button>
+            </div>
+        </main>
+        
+        <footer class="text-center text-gray-400 text-sm mt-8">
+            <span id="userIdDisplay"></span>
+        </footer>
+
+        <div id="messageBox" class="fixed bottom-4 left-1/2 -translate-x-1/2 p-3 rounded-xl shadow-lg text-white opacity-0 transition-opacity duration-300"></div>
+    </div>
+</body>
+</html>
+
